@@ -4,6 +4,13 @@ options:
   deploymentTarget:
     iOS: "27.3"
   createIntermediateGroups: true
+packages:
+  # On-device Parakeet speech model. No traits: speech recognition only, without
+  # the package's text-to-speech and speaker diarization subsystems.
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    minorVersion: 0.18.8
+    traits: []
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -12,13 +19,15 @@ settings:
     TARGETED_DEVICE_FAMILY: "1,2"
     MARKETING_VERSION: 0.1.0
     CURRENT_PROJECT_VERSION: 1
-    DEVELOPMENT_TEAM: ""
+    DEVELOPMENT_TEAM: 4JF4RC5J3D
     GENERATE_INFOPLIST_FILE: YES
 targets:
   GotIt:
     type: application
     platform: iOS
     sources: [GotIt]
+    dependencies:
+      - package: FluidAudio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.drc.gotit
@@ -26,6 +35,9 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_PREVIEWS: YES
         INFOPLIST_KEY_CFBundleDisplayName: GotIt
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "GotIt listens to the microphone to transcribe speech. Audio is processed on this device and never leaves it."
+        # Merged into the generated Info.plist. Holds the keys that have no build setting.
+        INFOPLIST_FILE: GotIt/Info.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES

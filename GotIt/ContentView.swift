@@ -4,15 +4,9 @@ import SwiftUI
 struct ContentView: View {
     var body: some View {
         TabView {
-            Tab("Home", systemImage: "house") {
+            Tab("Transcribe", systemImage: "waveform") {
                 NavigationStack {
-                    ContentUnavailableView(
-                        "Nothing here yet",
-                        systemImage: "checkmark.circle",
-                        description: Text("GotIt is ready for its first feature.")
-                    )
-                    .accessibilityIdentifier("home.placeholder")
-                    .navigationTitle("GotIt")
+                    TranscriptionView()
                 }
             }
         }
@@ -20,7 +14,10 @@ struct ContentView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     ContentView()
         .modelContainer(for: Item.self, inMemory: true)
+        .environment(TranscriptionSession.scripted())
 }
+#endif
