@@ -5,9 +5,13 @@ import Foundation
 /// Stand-ins that let previews and UI tests exercise the transcription screen
 /// without a microphone or a speech model.
 nonisolated struct ScriptedEngine: TranscriptionEngine {
+    /// Something to do, so that the task list has something to find.
+    static let taskSentence = "Remind me to send the report to Dana by Friday."
+
     var sentences = [
         "The quick brown fox jumps over the lazy dog.",
         "Speech arrives a word at a time and settles once the sentence is complete.",
+        ScriptedEngine.taskSentence,
         "This script repeats for as long as transcription stays on.",
     ]
     var wordInterval: Duration = .milliseconds(120)
@@ -68,9 +72,10 @@ final class SilentAudioSource: AudioSource {
 
 extension TranscriptionSession {
     /// A session that plays a canned script instead of listening.
-    static func scripted(store: TranscriptStore) -> TranscriptionSession {
+    /// - Parameter audio: Where it pretends to listen. The script is spoken whatever this captures.
+    static func scripted(store: TranscriptStore, audio: any AudioSource = SilentAudioSource()) -> TranscriptionSession {
         TranscriptionSession(
-            audio: SilentAudioSource(),
+            audio: audio,
             store: store,
             defaults: UserDefaults(suiteName: "scripted")!
         ) { _ in

@@ -60,11 +60,3 @@ struct AppleSpeechEngineTests {
 }
 
 private final class BundleToken {}
-
-private nonisolated var isSimulator: Bool {
-    #if targetEnvironment(simulator)
-    true
-    #else
-    false
-    #endif
-}

@@ -33,6 +33,8 @@ final class TranscriptionSession {
     private(set) var missedAudio: TimeInterval = 0
     /// The file this transcript is being saved to, once it has any text.
     private(set) var savedFile: URL?
+    /// How much of the transcript is in that file, in bytes. Text is safe once it is counted here.
+    private(set) var savedBytes = 0
     /// Why the transcript could not be saved, while that is the case.
     private(set) var saveFailure: String?
     private(set) var unavailableEngines: Set<TranscriptionEngineID> = []
@@ -43,6 +45,9 @@ final class TranscriptionSession {
 
     /// The engine can only be changed between sessions.
     var canChangeEngine: Bool { !isOn && runTask == nil }
+
+    /// Whether more text may still arrive: switched on, or switched off and settling the last words.
+    var isTranscribing: Bool { isOn || phase == .finishing }
 
     @ObservationIgnored private let audio: any AudioSource
     @ObservationIgnored private let store: TranscriptStore?
@@ -140,6 +145,7 @@ final class TranscriptionSession {
     func startNewTranscript() {
         writer = nil
         savedFile = nil
+        savedBytes = 0
         saveFailure = nil
         missedAudio = 0
         unmarkedMissedAudio = 0
@@ -282,6 +288,7 @@ final class TranscriptionSession {
                 savedFile = file
             }
             try writer?.save(transcript)
+            if let written = writer?.savedBytes, written != savedBytes { savedBytes = written }
             if saveFailure != nil { saveFailure = nil }
         } catch {
             // The next change to the transcript tries again with everything still unsaved.
@@ -309,3 +316,5 @@ final class TranscriptionSession {
         }
     }
 }
+
+extension TranscriptionSession: LiveTranscript {}

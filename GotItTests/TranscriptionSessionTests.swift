@@ -292,20 +292,6 @@ struct TranscriptionSessionTests {
 
 // MARK: - Fakes
 
-private func eventually(
-    _ condition: () -> Bool,
-    sourceLocation: SourceLocation = #_sourceLocation
-) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("Condition was not met in time", sourceLocation: sourceLocation)
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(2))
-    }
-}
-
 private final class FakeAudioSource: AudioSource {
     var onEvent: ((AudioSourceEvent) -> Void)?
     var permissionGranted = true
