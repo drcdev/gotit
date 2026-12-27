@@ -68,10 +68,21 @@ final class SilentAudioSource: AudioSource {
 
 extension TranscriptionSession {
     /// A session that plays a canned script instead of listening.
-    static func scripted() -> TranscriptionSession {
-        TranscriptionSession(audio: SilentAudioSource(), defaults: UserDefaults(suiteName: "scripted")!) { _ in
+    static func scripted(store: TranscriptStore) -> TranscriptionSession {
+        TranscriptionSession(
+            audio: SilentAudioSource(),
+            store: store,
+            defaults: UserDefaults(suiteName: "scripted")!
+        ) { _ in
             ScriptedEngine()
         }
+    }
+}
+
+extension TranscriptStore {
+    /// A store that starts empty and is thrown away with the system's temporary files.
+    static func temporary() -> TranscriptStore {
+        TranscriptStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
     }
 }
 #endif

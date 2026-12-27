@@ -3,7 +3,6 @@ import SwiftUI
 struct TranscriptionView: View {
     @Environment(TranscriptionSession.self) private var session
     @Environment(\.scenePhase) private var scenePhase
-    @State private var confirmingClear = false
 
     var body: some View {
         @Bindable var session = session
@@ -24,13 +23,9 @@ struct TranscriptionView: View {
             .navigationTitle("Transcribe")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Clear", systemImage: "trash", role: .destructive) {
-                        confirmingClear = true
-                    }
-                    .disabled(session.transcript.isEmpty)
-                    .confirmationDialog("Clear the transcript?", isPresented: $confirmingClear) {
-                        Button("Clear Transcript", role: .destructive, action: session.clear)
-                    }
+                    // Nothing is lost: the transcript so far is already saved.
+                    Button("New Transcript", systemImage: "square.and.pencil", action: session.startNewTranscript)
+                        .disabled(session.transcript.isEmpty)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     EnginePicker(session: session)
@@ -66,18 +61,18 @@ private struct TranscriptScrollView: View {
                 let attached = transcript.volatileContinuesLastParagraph
                 ForEach(paragraphs) { paragraph in
                     let isLast = paragraph.id == paragraphs.last?.id
-                    ParagraphText(settled: paragraph.text, volatile: isLast && attached ? transcript.volatileText : "")
+                    if paragraph.isNote {
+                        ParagraphText(settled: "", volatile: paragraph.text)
+                            .italic()
+                    } else {
+                        ParagraphText(settled: paragraph.text, volatile: isLast && attached ? transcript.volatileText : "")
+                    }
                 }
                 if !attached, !transcript.volatileText.isEmpty {
                     ParagraphText(settled: "", volatile: transcript.volatileText)
                 }
             }
-            .font(.title3)
-            .lineSpacing(5)
-            .textSelection(.enabled)
-            .frame(maxWidth: 720, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding()
+            .transcriptBody()
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("transcription.text")
         }
@@ -108,6 +103,18 @@ private struct TranscriptScrollView: View {
     }
 }
 
+extension View {
+    /// The type and column width that transcripts are read in.
+    func transcriptBody() -> some View {
+        font(.title3)
+            .lineSpacing(5)
+            .textSelection(.enabled)
+            .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding()
+    }
+}
+
 /// A paragraph whose settled text is followed by the model's still-changing guess.
 private struct ParagraphText: View {
     let settled: String
@@ -135,7 +142,23 @@ private struct TranscriptionControls: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            TranscriptionStatus(phase: session.phase)
+            VStack(spacing: 4) {
+                TranscriptionStatus(phase: session.phase)
+                if session.missedAudio >= 1 {
+                    Label(
+                        "Missed \(TranscriptionSession.describe(session.missedAudio)) of audio",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("transcription.missed")
+                }
+                if let failure = session.saveFailure {
+                    Label("Not saved: \(failure)", systemImage: "externaldrive.badge.exclamationmark")
+                        .foregroundStyle(.red)
+                }
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.center)
             Button(action: session.toggle) {
                 Label(
                     session.isOn ? "Stop Transcribing" : "Start Transcribing",
@@ -218,6 +241,6 @@ private struct EnginePicker: View {
     NavigationStack {
         TranscriptionView()
     }
-    .environment(TranscriptionSession.scripted())
+    .environment(TranscriptionSession.scripted(store: .temporary()))
 }
 #endif

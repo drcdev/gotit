@@ -7,9 +7,10 @@ import Testing
 struct TranscriptionSessionTests {
     private let audio = FakeAudioSource()
 
-    private func makeSession(_ engine: FakeEngine) -> TranscriptionSession {
+    private func makeSession(_ engine: FakeEngine, store: TranscriptStore? = nil) -> TranscriptionSession {
         TranscriptionSession(
             audio: audio,
+            store: store,
             defaults: UserDefaults(suiteName: UUID().uuidString)!,
             retryDelay: .milliseconds(1)
         ) { _ in engine }
@@ -32,7 +33,6 @@ struct TranscriptionSessionTests {
         #expect(session.transcript.plainText == "Hello there. how are")
         #expect(audio.startCount == 1)
         #expect(!audio.isCapturing)
-        #expect(engine.unloadCount == 1, "the model is released once transcription is off")
     }
 
     @Test func recoversWhenTheModelFails() async throws {
@@ -150,12 +150,143 @@ struct TranscriptionSessionTests {
         let session = TranscriptionSession(audio: audio, defaults: UserDefaults(suiteName: UUID().uuidString)!) { id in
             FakeEngine(available: id == .appleDictation, .speak([]))
         }
-        #expect(session.engineID == .appleSpeech)
+        #expect(session.engineID == .appleSpeechAccurate, "the unhurried model is the default")
 
         await session.refreshAvailability()
 
         #expect(session.engineID == .appleDictation)
-        #expect(session.unavailableEngines.contains(.appleSpeech))
+        #expect(session.unavailableEngines.contains(.appleSpeechAccurate))
+    }
+
+    // MARK: Missed audio
+
+    @Test func notesWhereAudioWasMissed() async throws {
+        let session = makeSession(FakeEngine(.speak([
+            .init(finalized: "Before the gap."),
+            .init(volatile: "after", missedAudio: 7.5),
+            .init(finalized: "After the gap.", missedAudio: 4.5),
+        ])))
+
+        session.start()
+        try await eventually { session.transcript.paragraphs.count == 3 }
+
+        #expect(session.missedAudio == 12)
+        #expect(session.transcript.paragraphs.map(\.text) == [
+            "Before the gap.", "[About 12 seconds of audio missed]", "After the gap.",
+        ])
+        #expect(session.transcript.paragraphs.map(\.isNote) == [false, true, false])
+    }
+
+    @Test func notesAudioMissedAfterTheLastWords() async throws {
+        let session = makeSession(FakeEngine(.speak([
+            .init(finalized: "Last words."),
+            .init(missedAudio: 90),
+        ])))
+
+        session.start()
+        try await eventually { session.missedAudio == 90 }
+        session.stop()
+        try await eventually { session.phase == .idle }
+
+        #expect(session.transcript.plainText == "Last words.\n\n[About 1 minute, 30 seconds of audio missed]")
+    }
+
+    @Test func countsButDoesNotNoteASplitSecond() async throws {
+        let session = makeSession(FakeEngine(.speak([
+            .init(finalized: "One.", missedAudio: 0.2),
+            .init(finalized: "Two."),
+        ])))
+
+        session.start()
+        try await eventually { session.transcript.plainText == "One. Two." }
+
+        #expect(session.missedAudio == 0.2)
+    }
+
+    // MARK: Saving
+
+    @Test func savesSettledTextAsItArrives() async throws {
+        let store = TranscriptStore.temporary()
+        let session = makeSession(FakeEngine(.speak([
+            .init(finalized: "Saved at once.", volatile: "not yet"),
+        ])), store: store)
+        #expect(session.savedFile == nil, "a transcript has no file until it has words")
+
+        session.start()
+        try await eventually { session.savedFile != nil }
+        let saved = try #require(try store.all().first)
+        #expect(saved.url == session.savedFile)
+        #expect(try store.text(of: saved) == "Saved at once.")
+
+        session.stop()
+        try await eventually { session.phase == .idle }
+        #expect(try store.text(of: saved) == "Saved at once. not yet")
+        #expect(session.saveFailure == nil)
+    }
+
+    @Test func aNewTranscriptGetsAFileOfItsOwn() async throws {
+        let store = TranscriptStore.temporary()
+        let session = makeSession(FakeEngine(.speak([.init(finalized: "First.")]), .speak([.init(finalized: "Second.")])), store: store)
+
+        session.start()
+        try await eventually { session.transcript.plainText == "First." }
+        session.stop()
+        try await eventually { session.phase == .idle }
+
+        session.startNewTranscript()
+        #expect(session.transcript.isEmpty)
+        #expect(session.savedFile == nil)
+
+        session.start()
+        try await eventually { session.transcript.plainText == "Second." }
+
+        let texts = try store.all().map { try store.text(of: $0) }
+        #expect(texts.sorted() == ["First.", "Second."])
+    }
+
+    @Test func switchingOffAndOnContinuesTheSameFile() async throws {
+        let store = TranscriptStore.temporary()
+        let session = makeSession(FakeEngine(.speak([.init(finalized: "First.")]), .speak([.init(finalized: "Second.")])), store: store)
+
+        session.start()
+        try await eventually { session.transcript.plainText == "First." }
+        session.stop()
+        try await eventually { session.phase == .idle }
+        session.start()
+        try await eventually { session.transcript.paragraphs.count == 2 }
+
+        let saved = try store.all()
+        #expect(saved.count == 1)
+        #expect(try store.text(of: #require(saved.first)) == "First.\n\nSecond.")
+    }
+
+    @Test func forgettingTheCurrentFileStartsAfresh() async throws {
+        let store = TranscriptStore.temporary()
+        let session = makeSession(FakeEngine(.speak([.init(finalized: "Doomed.")])), store: store)
+
+        session.start()
+        try await eventually { session.savedFile != nil }
+        let file = try #require(session.savedFile)
+
+        session.forget(URL(filePath: "/somewhere/else.txt"))
+        #expect(session.savedFile == file)
+
+        session.forget(file)
+        #expect(session.savedFile == nil)
+        #expect(session.transcript.isEmpty)
+    }
+
+    @Test func reportsWhenTheTranscriptCannotBeSaved() async throws {
+        // A file where the folder should be makes every save fail.
+        let blocked = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: blocked)
+        let session = makeSession(FakeEngine(.speak([.init(finalized: "Unsaved.")])), store: TranscriptStore(directory: blocked))
+
+        session.start()
+        try await eventually { session.saveFailure != nil }
+
+        #expect(session.transcript.plainText == "Unsaved.", "the text stays on screen")
+        #expect(session.savedFile == nil)
     }
 }
 
@@ -218,9 +349,6 @@ private nonisolated final class FakeEngine: TranscriptionEngine {
 
     private let available: Bool
     private let script: Mutex<[Behaviour]>
-    private let unloads = Mutex(0)
-
-    var unloadCount: Int { unloads.withLock { $0 } }
 
     init(available: Bool = true, _ script: Behaviour...) {
         self.available = available
@@ -230,10 +358,6 @@ private nonisolated final class FakeEngine: TranscriptionEngine {
     func isAvailable() async -> Bool { available }
 
     func prepare(onProgress: @escaping @Sendable (Double) -> Void) async throws {}
-
-    func unload() async {
-        unloads.withLock { $0 += 1 }
-    }
 
     func transcribe(_ audio: AsyncStream<AudioChunk>) -> AsyncThrowingStream<TranscriptionUpdate, any Error> {
         let behaviour = script.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }

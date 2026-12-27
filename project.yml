@@ -4,13 +4,6 @@ options:
   deploymentTarget:
     iOS: "27.3"
   createIntermediateGroups: true
-packages:
-  # On-device Parakeet speech model. No traits: speech recognition only, without
-  # the package's text-to-speech and speaker diarization subsystems.
-  FluidAudio:
-    url: https://github.com/FluidInference/FluidAudio.git
-    minorVersion: 0.18.8
-    traits: []
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -26,8 +19,6 @@ targets:
     type: application
     platform: iOS
     sources: [GotIt]
-    dependencies:
-      - package: FluidAudio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.drc.gotit

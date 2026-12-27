@@ -7,6 +7,12 @@ import Foundation
 /// what makes handing it across concurrency domains safe.
 nonisolated struct AudioChunk: @unchecked Sendable {
     let buffer: AVAudioPCMBuffer
+    /// Seconds of audio that were lost immediately before this buffer.
+    var missedBefore: TimeInterval = 0
+
+    var duration: TimeInterval {
+        Double(buffer.frameLength) / buffer.format.sampleRate
+    }
 }
 
 /// An on-device speech-to-text model that can follow a live audio stream.
@@ -21,13 +27,6 @@ nonisolated protocol TranscriptionEngine: Sendable {
     /// Transcribes `audio` until it ends, then finalizes outstanding text and finishes.
     /// Ending iteration early cancels the work.
     func transcribe(_ audio: AsyncStream<AudioChunk>) -> AsyncThrowingStream<TranscriptionUpdate, any Error>
-
-    /// Frees whatever the model holds in memory once the user has switched transcription off.
-    func unload() async
-}
-
-extension TranscriptionEngine {
-    func unload() async {}
 }
 
 nonisolated enum TranscriptionError: LocalizedError, Equatable {

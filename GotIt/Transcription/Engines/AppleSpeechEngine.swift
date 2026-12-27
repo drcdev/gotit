@@ -94,7 +94,8 @@ nonisolated struct AppleSpeechEngine: TranscriptionEngine {
 
     /// How much converted audio may queue up if the model falls behind real time
     /// (for example under thermal throttling). Beyond this the oldest audio is
-    /// dropped so that an hours-long session cannot exhaust memory.
+    /// dropped, and reported as missed, so that an hours-long session cannot
+    /// exhaust memory.
     private static let maxQueuedInputs = 3000
 
     private static func run<Module: SpeechModule>(
@@ -111,18 +112,25 @@ nonisolated struct AppleSpeechEngine: TranscriptionEngine {
             bufferingPolicy: .bufferingNewest(maxQueuedInputs)
         )
 
+        let missed = MissedAudioTally()
+
         try await withThrowingTaskGroup(of: Void.self) { group in
             // Resample microphone audio into the model's format.
             group.addTask {
                 defer { inputContinuation.finish() }
                 let converter = try await AnalyzerInputConverter.converter(compatibleWith: [module])
                 for await chunk in audio {
+                    missed.add(chunk.missedBefore)
                     for input in try converter.convert(chunk.buffer, at: nil) {
-                        inputContinuation.yield(input)
+                        if let dropped = inputContinuation.yieldReturningDropped(input) {
+                            missed.add(dropped.bufferDuration.seconds)
+                        }
                     }
                 }
                 for input in try converter.flush() {
-                    inputContinuation.yield(input)
+                    if let dropped = inputContinuation.yieldReturningDropped(input) {
+                        missed.add(dropped.bufferDuration.seconds)
+                    }
                 }
             }
             // Analyze until the audio ends, then settle whatever is still volatile.
@@ -140,11 +148,16 @@ nonisolated struct AppleSpeechEngine: TranscriptionEngine {
                     let text = String(result.text.characters)
                     if result.isFinal {
                         tail.finalize(result.range)
-                        output.yield(TranscriptionUpdate(finalized: text, volatile: tail.text))
+                        output.yield(TranscriptionUpdate(finalized: text, volatile: tail.text, missedAudio: missed.take()))
                     } else {
                         tail.revise(result.range, with: text)
-                        output.yield(TranscriptionUpdate(volatile: tail.text))
+                        output.yield(TranscriptionUpdate(volatile: tail.text, missedAudio: missed.take()))
                     }
+                }
+                // Audio lost after the last words still has to be accounted for.
+                let unreported = missed.take()
+                if unreported > 0 {
+                    output.yield(TranscriptionUpdate(volatile: tail.text, missedAudio: unreported))
                 }
             }
 

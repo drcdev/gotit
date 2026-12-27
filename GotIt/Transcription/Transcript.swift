@@ -9,6 +9,8 @@ import Foundation
 nonisolated struct TranscriptionUpdate: Equatable, Sendable {
     var finalized: String = ""
     var volatile: String = ""
+    /// Seconds of audio the engine never heard, lost since its previous update.
+    var missedAudio: TimeInterval = 0
 }
 
 /// The text shown on screen: settled paragraphs plus a still-changing tail.
@@ -19,6 +21,8 @@ nonisolated struct Transcript: Equatable, Sendable {
     struct Paragraph: Identifiable, Equatable, Sendable {
         let id: Int
         var text: String
+        /// A remark from the app, such as a gap in the audio, rather than something that was said.
+        var isNote = false
     }
 
     /// A paragraph that has reached this many UTF-8 bytes ends at its next sentence boundary.
@@ -58,6 +62,12 @@ nonisolated struct Transcript: Equatable, Sendable {
         breakPending = !paragraphs.isEmpty
     }
 
+    /// Adds a remark from the app as a paragraph of its own.
+    mutating func addNote(_ text: String) {
+        paragraphs.append(Paragraph(id: nextID, text: text, isNote: true))
+        breakPending = true
+    }
+
     /// Keeps whatever the engine was still unsure about when it stopped, rather than dropping it.
     mutating func commitVolatile() {
         let leftover = volatileText
@@ -80,10 +90,12 @@ nonisolated struct Transcript: Equatable, Sendable {
         if volatileContinuesLastParagraph {
             paragraphs[paragraphs.count - 1].text += " " + text
         } else {
-            paragraphs.append(Paragraph(id: (paragraphs.last?.id ?? -1) + 1, text: text))
+            paragraphs.append(Paragraph(id: nextID, text: text))
             breakPending = false
         }
     }
+
+    private var nextID: Int { (paragraphs.last?.id ?? -1) + 1 }
 
     private static func normalized(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")

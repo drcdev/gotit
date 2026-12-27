@@ -1,11 +1,13 @@
 import AVFAudio
 import Foundation
+import Synchronization
 
 /// Captures the device microphone with `AVAudioEngine`.
 final class MicrophoneCapture: AudioSource {
     var onEvent: ((AudioSourceEvent) -> Void)?
 
-    /// Roughly a minute of audio. If a consumer stalls for longer, the oldest audio is dropped.
+    /// Roughly a minute of audio. If a consumer stalls for longer, the oldest audio
+    /// is dropped and reported as missed.
     private static let maxBufferedChunks = 600
 
     private var engine = AVAudioEngine()
@@ -74,11 +76,40 @@ final class MicrophoneCapture: AudioSource {
     ) throws {
         // The iOS 27 SDK marks this method as refined for Swift but ships no
         // Swift wrapper for it, hence the underscored name and placeholder argument.
-        try node.__installTap(onBus: 0, bufferSize: frames, format: format, error: ()) { buffer, _ in
+        let gaps = CaptureGaps()
+        try node.__installTap(onBus: 0, bufferSize: frames, format: format, error: ()) { buffer, time in
             // The engine reuses its buffer, so take a copy before leaving the callback.
-            if let copy = buffer.copy() as? AVAudioPCMBuffer {
-                continuation.yield(AudioChunk(buffer: copy))
+            guard let copy = buffer.copy() as? AVAudioPCMBuffer else { return }
+            var chunk = AudioChunk(buffer: copy)
+            chunk.missedBefore = gaps.missed(before: chunk, recordedAt: time)
+            if let dropped = continuation.yieldReturningDropped(chunk) {
+                gaps.lost(dropped)
             }
+        }
+    }
+
+    /// Works out how much audio is missing ahead of each captured buffer.
+    nonisolated private final class CaptureGaps: Sendable {
+        private let state = Mutex(State())
+
+        private struct State {
+            var detector = CaptureGapDetector()
+            var carried: TimeInterval = 0
+        }
+
+        /// The audio missing before `chunk`: any break in capture, plus anything discarded since the last buffer.
+        func missed(before chunk: AudioChunk, recordedAt time: AVAudioTime) -> TimeInterval {
+            state.withLock { state in
+                defer { state.carried = 0 }
+                guard time.isHostTimeValid else { return state.carried }
+                let start = AVAudioTime.seconds(forHostTime: time.hostTime)
+                return state.carried + state.detector.gap(beforeBufferAt: start, lasting: chunk.duration)
+            }
+        }
+
+        /// Records a buffer that the full queue discarded, so that the next buffer can report it.
+        func lost(_ chunk: AudioChunk) {
+            state.withLock { $0.carried += chunk.duration + chunk.missedBefore }
         }
     }
 

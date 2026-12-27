@@ -5,7 +5,8 @@ import Observation
 ///
 /// The session owns the on/off intent and keeps capture and the speech model
 /// running through interruptions, audio hardware changes and model errors, so
-/// that a session can last indefinitely without the user babysitting it.
+/// that a session can last indefinitely without the user babysitting it. Text
+/// is saved to a file as it settles.
 @Observable
 final class TranscriptionSession {
     enum Phase: Equatable {
@@ -23,9 +24,17 @@ final class TranscriptionSession {
     }
 
     private(set) var phase: Phase = .idle
-    private(set) var transcript = Transcript()
+    private(set) var transcript = Transcript() {
+        didSet { save() }
+    }
     /// What the user asked for. The phase says how that is going.
     private(set) var isOn = false
+    /// Seconds of audio that never reached the model during this transcript.
+    private(set) var missedAudio: TimeInterval = 0
+    /// The file this transcript is being saved to, once it has any text.
+    private(set) var savedFile: URL?
+    /// Why the transcript could not be saved, while that is the case.
+    private(set) var saveFailure: String?
     private(set) var unavailableEngines: Set<TranscriptionEngineID> = []
 
     var engineID: TranscriptionEngineID {
@@ -36,6 +45,7 @@ final class TranscriptionSession {
     var canChangeEngine: Bool { !isOn && runTask == nil }
 
     @ObservationIgnored private let audio: any AudioSource
+    @ObservationIgnored private let store: TranscriptStore?
     @ObservationIgnored private let makeEngine: (TranscriptionEngineID) -> any TranscriptionEngine
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let retryDelay: Duration
@@ -43,8 +53,10 @@ final class TranscriptionSession {
     @ObservationIgnored private let wakeContinuation: AsyncStream<Void>.Continuation
 
     @ObservationIgnored private var runTask: Task<Void, Never>?
-    @ObservationIgnored private var engine: (any TranscriptionEngine)?
     @ObservationIgnored private var stopDeadline: Task<Void, Never>?
+    @ObservationIgnored private var writer: TranscriptFileWriter?
+    /// Missed audio that the transcript does not yet have a note for.
+    @ObservationIgnored private var unmarkedMissedAudio: TimeInterval = 0
     @ObservationIgnored private var interrupted = false
     @ObservationIgnored private var restartRequested = false
 
@@ -55,18 +67,23 @@ final class TranscriptionSession {
     private static let maxRetryDelay: Duration = .seconds(30)
     /// How long the model gets to settle its last words after the user switches off.
     private static let finishingGrace: Duration = .seconds(5)
+    /// Gaps shorter than this are counted but not worth a note in the transcript.
+    private static let shortestNotedGap: TimeInterval = 1
 
+    /// - Parameter store: Where to save transcripts. Without one, nothing is saved.
     init(
         audio: any AudioSource,
+        store: TranscriptStore? = nil,
         defaults: UserDefaults = .standard,
         retryDelay: Duration = .seconds(1),
         makeEngine: @escaping (TranscriptionEngineID) -> any TranscriptionEngine = { $0.makeEngine() }
     ) {
         self.audio = audio
+        self.store = store
         self.defaults = defaults
         self.retryDelay = retryDelay
         self.makeEngine = makeEngine
-        engineID = defaults.string(forKey: Self.engineDefaultsKey).flatMap(TranscriptionEngineID.init) ?? .appleSpeech
+        engineID = defaults.string(forKey: Self.engineDefaultsKey).flatMap(TranscriptionEngineID.init) ?? .standard
         (wake, wakeContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         audio.onEvent = { [weak self] in self?.handle($0) }
     }
@@ -118,8 +135,20 @@ final class TranscriptionSession {
         }
     }
 
-    func clear() {
+    /// Empties the screen so that what is said next starts a transcript, and a file, of its own.
+    /// The transcript so far stays saved.
+    func startNewTranscript() {
+        writer = nil
+        savedFile = nil
+        saveFailure = nil
+        missedAudio = 0
+        unmarkedMissedAudio = 0
         transcript.clear()
+    }
+
+    /// Call before deleting a saved transcript, so that the session stops writing to its file.
+    func forget(_ file: URL) {
+        if file == savedFile { startNewTranscript() }
     }
 
     /// Call when the app returns to the foreground: an interruption that ended
@@ -155,7 +184,7 @@ final class TranscriptionSession {
                 error = thrown
             }
             audio.stop()
-            transcript.commitVolatile()
+            settle()
 
             guard isOn, !Task.isCancelled else { break }
             // Capture was stopped on purpose, so go round again without treating it as a failure.
@@ -178,17 +207,11 @@ final class TranscriptionSession {
         }
 
         audio.stop()
-        transcript.commitVolatile()
+        settle()
         stopDeadline?.cancel()
         if let failure {
             isOn = false
             phase = .failed(failure)
-        }
-        if !isOn {
-            // `runTask` stays set while the model unloads, so switching back on
-            // in the meantime waits for this rather than racing it.
-            await engine?.unload()
-            engine = nil
         }
         runTask = nil
         if isOn {
@@ -204,7 +227,6 @@ final class TranscriptionSession {
         guard await audio.requestPermission() else { throw TranscriptionError.microphoneDenied }
 
         let engine = makeEngine(engineID)
-        self.engine = engine
         if phase != .listening { phase = .preparing(progress: nil) }
         try await engine.prepare { [weak self] fraction in
             Task { @MainActor in self?.reportDownload(fraction) }
@@ -216,9 +238,55 @@ final class TranscriptionSession {
         transcript.startNewParagraph()
         phase = .listening
         for try await update in engine.transcribe(chunks) {
-            transcript.apply(update)
+            receive(update)
         }
         try Task.checkCancellation()
+    }
+
+    private func receive(_ update: TranscriptionUpdate) {
+        if update.missedAudio > 0 {
+            missedAudio += update.missedAudio
+            unmarkedMissedAudio += update.missedAudio
+        }
+        // The note goes in just ahead of the next settled words, which is about where the gap was.
+        if !update.finalized.isEmpty { noteMissedAudio() }
+        transcript.apply(update)
+    }
+
+    /// Ends a stretch of listening: keeps the model's unsettled words and any gap not yet noted.
+    private func settle() {
+        transcript.commitVolatile()
+        noteMissedAudio()
+    }
+
+    private func noteMissedAudio() {
+        guard unmarkedMissedAudio >= Self.shortestNotedGap else { return }
+        transcript.addNote("[About \(Self.describe(unmarkedMissedAudio)) of audio missed]")
+        unmarkedMissedAudio = 0
+    }
+
+    /// A length of missed audio in words, such as "12 seconds".
+    static func describe(_ missedAudio: TimeInterval) -> String {
+        Duration.seconds(Int(missedAudio.rounded()))
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+
+    // MARK: - Saving
+
+    private func save() {
+        guard let store, !transcript.paragraphs.isEmpty else { return }
+        do {
+            if writer == nil {
+                let file = try store.createFile()
+                writer = TranscriptFileWriter(url: file)
+                savedFile = file
+            }
+            try writer?.save(transcript)
+            if saveFailure != nil { saveFailure = nil }
+        } catch {
+            // The next change to the transcript tries again with everything still unsaved.
+            saveFailure = error.localizedDescription
+        }
     }
 
     private func reportDownload(_ fraction: Double) {

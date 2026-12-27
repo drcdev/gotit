@@ -88,4 +88,24 @@ struct TranscriptTests {
         #expect(transcript.isEmpty)
         #expect(transcript == Transcript())
     }
+
+    @Test func aNoteStandsApartFromWhatWasSaid() {
+        var transcript = Transcript()
+        transcript.apply(.init(finalized: "Before."))
+        transcript.addNote("[A gap]")
+        transcript.apply(.init(finalized: "After.", volatile: "and"))
+
+        #expect(transcript.paragraphs.map(\.text) == ["Before.", "[A gap]", "After."])
+        #expect(transcript.paragraphs.map(\.isNote) == [false, true, false])
+        #expect(transcript.plainText == "Before.\n\n[A gap]\n\nAfter. and")
+    }
+
+    @Test func textComingAfterANoteDoesNotJoinIt() {
+        var transcript = Transcript()
+        transcript.addNote("[A gap]")
+        #expect(!transcript.volatileContinuesLastParagraph)
+
+        transcript.apply(.init(volatile: "hello"))
+        #expect(transcript.plainText == "[A gap]\n\nhello")
+    }
 }

@@ -28,16 +28,31 @@ struct AppleSpeechEngineTests {
         #expect(transcript.volatileText.isEmpty, "everything should be final once the audio ends")
     }
 
+    @Test func passesOnAudioThatWasLostBeforeItArrived() async throws {
+        let engine = AppleSpeechEngine(model: .speech(fast: true))
+        try #require(await engine.isAvailable())
+        try await engine.prepare { _ in }
+
+        var missed: TimeInterval = 0
+        for try await update in engine.transcribe(try Self.recording(missedBeforeChunk: 40, seconds: 5)) {
+            missed += update.missedAudio
+        }
+
+        #expect(missed == 5)
+    }
+
     /// The bundled recording, delivered in microphone-sized chunks.
-    private static func recording() throws -> AsyncStream<AudioChunk> {
+    private static func recording(missedBeforeChunk gapIndex: Int? = nil, seconds: TimeInterval = 0) throws -> AsyncStream<AudioChunk> {
         let url = try #require(Bundle(for: BundleToken.self).url(forResource: "speech-sample", withExtension: "m4a"))
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat
         let (stream, continuation) = AsyncStream.makeStream(of: AudioChunk.self)
+        var index = 0
         while file.framePosition < file.length {
             let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate / 10)))
             try file.read(into: buffer)
-            continuation.yield(AudioChunk(buffer: buffer))
+            continuation.yield(AudioChunk(buffer: buffer, missedBefore: index == gapIndex ? seconds : 0))
+            index += 1
         }
         continuation.finish()
         return stream

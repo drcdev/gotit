@@ -9,6 +9,11 @@ struct ContentView: View {
                     TranscriptionView()
                 }
             }
+            Tab("Transcripts", systemImage: "doc.text") {
+                NavigationStack {
+                    SavedTranscriptsView()
+                }
+            }
         }
         .tabViewStyle(.sidebarAdaptable)
     }
@@ -16,8 +21,10 @@ struct ContentView: View {
 
 #if DEBUG
 #Preview {
+    let store = TranscriptStore.temporary()
     ContentView()
         .modelContainer(for: Item.self, inMemory: true)
-        .environment(TranscriptionSession.scripted())
+        .environment(TranscriptionSession.scripted(store: store))
+        .environment(TranscriptLibrary(store: store))
 }
 #endif

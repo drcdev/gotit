@@ -5,7 +5,9 @@ nonisolated enum TranscriptionEngineID: String, CaseIterable, Identifiable, Send
     case appleSpeech
     case appleSpeechAccurate
     case appleDictation
-    case parakeet
+
+    /// What a new install uses until the user picks something else.
+    static let standard = TranscriptionEngineID.appleSpeechAccurate
 
     var id: Self { self }
 
@@ -14,7 +16,6 @@ nonisolated enum TranscriptionEngineID: String, CaseIterable, Identifiable, Send
         case .appleSpeech: "Apple Speech"
         case .appleSpeechAccurate: "Apple Speech (Unhurried)"
         case .appleDictation: "Apple Dictation"
-        case .parakeet: "Parakeet"
         }
     }
 
@@ -23,7 +24,6 @@ nonisolated enum TranscriptionEngineID: String, CaseIterable, Identifiable, Send
         case .appleSpeech: "Updates about once a second and corrects itself."
         case .appleSpeechAccurate: "Updates every few seconds, with more context."
         case .appleDictation: "Word by word. Less accurate. Works on older devices."
-        case .parakeet: "About a second behind. No corrections. 1.1 GB download."
         }
     }
 
@@ -32,7 +32,6 @@ nonisolated enum TranscriptionEngineID: String, CaseIterable, Identifiable, Send
         case .appleSpeech: AppleSpeechEngine(model: .speech(fast: true))
         case .appleSpeechAccurate: AppleSpeechEngine(model: .speech(fast: false))
         case .appleDictation: AppleSpeechEngine(model: .dictation)
-        case .parakeet: ParakeetEngine()
         }
     }
 }
