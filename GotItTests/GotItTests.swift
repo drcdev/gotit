@@ -3,18 +3,21 @@ import SwiftData
 import Testing
 @testable import GotIt
 
-struct GotItTests {
-    @Test func itemRoundTripsThroughInMemoryStore() throws {
-        let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: Item.self, configurations: config)
-        let context = ModelContext(container)
+struct TaskStoreTests {
+    @Test func aTaskRoundTripsThroughTheStore() throws {
+        let store = TaskStore.open(inMemoryOnly: true)
+        #expect(store.problem == nil)
+        let context = ModelContext(store.container)
 
-        let date = Date(timeIntervalSince1970: 1_000_000)
-        context.insert(Item(createdAt: date))
+        let due = Date(timeIntervalSince1970: 1_000_000)
+        context.insert(TaskItem(title: "Send the report", assignee: "Dana", dueDate: due, quote: "Dana, send the report."))
         try context.save()
 
-        let items = try context.fetch(FetchDescriptor<Item>())
-        #expect(items.count == 1)
-        #expect(items.first?.createdAt == date)
+        let tasks = try ModelContext(store.container).fetch(FetchDescriptor<TaskItem>())
+        #expect(tasks.map(\.title) == ["Send the report"])
+        #expect(tasks.first?.assignee == "Dana")
+        #expect(tasks.first?.dueDate == due)
+        #expect(tasks.first?.startDate == nil)
+        #expect(tasks.first?.isDone == false)
     }
 }

@@ -47,6 +47,25 @@ nonisolated struct TranscriptStore: Sendable {
             .sorted { ($0.started, $0.url.lastPathComponent) > ($1.started, $1.url.lastPathComponent) }
     }
 
+    /// How long each saved transcript is in bytes, by file name.
+    func fileSizes() throws -> [String: Int] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: .skipsHiddenFiles
+            )
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:]
+        }
+        var sizes: [String: Int] = [:]
+        for url in files where url.pathExtension == Self.fileExtension {
+            sizes[url.lastPathComponent] = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        }
+        return sizes
+    }
+
     func text(of transcript: SavedTranscript) throws -> String {
         try String(contentsOf: transcript.url, encoding: .utf8)
     }
@@ -101,6 +120,8 @@ nonisolated struct TranscriptStore: Sendable {
 nonisolated struct TranscriptFileWriter {
     let url: URL
 
+    /// How many bytes this writer has put in the file, which is the file's length.
+    private(set) var savedBytes = 0
     private var savedParagraphs = 0
     /// How many UTF-8 bytes of the last saved paragraph are in the file.
     private var savedBytesOfLast = 0
@@ -129,6 +150,7 @@ nonisolated struct TranscriptFileWriter {
         try handle.seekToEnd()
         try handle.write(contentsOf: Data(addition.utf8))
 
+        savedBytes += addition.utf8.count
         savedParagraphs = paragraphs.count
         savedBytesOfLast = paragraphs.last?.text.utf8.count ?? 0
     }
