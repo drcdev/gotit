@@ -1,5 +1,7 @@
 # GotIt
 
+An almost-always on action item and delegation scribe with audio transcription, action item processing, and task manager MCP integrations.
+
 Universal SwiftUI app for iPhone and iPad. Requires iOS/iPadOS 27.3+.
 
 ## Requirements
@@ -24,3 +26,5 @@ Re-run `xcodegen generate` after adding, removing or moving files.
 xcodebuild -project GotIt.xcodeproj -scheme GotIt \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
 ```
+
+
