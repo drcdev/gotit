@@ -24,11 +24,27 @@ Universal SwiftUI app for iPhone and iPad. Requires iOS/iPadOS 27.3+.
   on. Without it, transcription and the hand-made task list work as usual. See
   [docs/task-extraction.md](docs/task-extraction.md) for how the two models
   share the device and what was measured.
+- **Sending tasks to a task manager.** A task starts under To Review. Once you
+  mark it reviewed it is sent to the task manager you have connected, and the
+  list says when it has arrived. Mindwtr is supported through its official MCP
+  server, and any other server that speaks the Model Context Protocol can be
+  set up by choosing which of its tools adds a task. Only reviewed tasks are
+  sent, over an encrypted connection, and the access token is kept in the
+  keychain. Nothing is sent until you connect a task manager from the Tasks
+  tab. See [docs/task-manager-mcp.md](docs/task-manager-mcp.md) for the
+  options that were weighed, what is sent, and how it is kept safe.
 
 ## Requirements
 
 - Xcode 27.3
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+
+The app has one outside dependency, the official
+[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk), which Xcode
+fetches the first time the project is opened or built. Its version, and the
+version of everything it brings with it, is fixed by
+`GotIt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`.
+That one file inside the generated project is checked in.
 
 ## Getting started
 
@@ -58,5 +74,10 @@ away language model requests from an app in the background.
 
 In the Simulator the Transcribe tab can be driven with a canned script instead
 of the microphone by launching with `-scriptedTranscription`, which also keeps
-its transcripts and tasks in temporary storage and finds its one scripted task
-without the language model.
+its transcripts and tasks in temporary storage, finds its one scripted task
+without the language model, and reaches a stand-in for the task manager's
+server instead of the network.
+
+`LiveTaskManagerTests` sends tasks to a real task manager server and is skipped
+unless it is given one. See
+[docs/task-manager-mcp.md](docs/task-manager-mcp.md#how-to-repeat-the-live-test).

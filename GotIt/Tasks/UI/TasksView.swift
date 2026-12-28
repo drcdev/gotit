@@ -2,15 +2,21 @@ import SwiftData
 import SwiftUI
 
 /// The task list: what was picked out of transcripts, plus anything added by hand.
+///
+/// A task starts under To Review. Once someone has marked it reviewed it can be sent to a task manager,
+/// and the list says how far each one has got.
 struct TasksView: View {
     @Environment(\.modelContext) private var context
     @Environment(TaskExtractionCoordinator.self) private var extraction
+    @Environment(TaskSendingCoordinator.self) private var sending
+    @Environment(TaskManagerSettings.self) private var taskManager
     @Environment(TranscriptionSession.self) private var session
     @Environment(\.taskStoreProblem) private var storeProblem
     @Query private var tasks: [TaskItem]
 
     @State private var editing: TaskItem?
     @State private var isAdding = false
+    @State private var isShowingTaskManager = false
     /// A task to delete once the sheet showing it has gone, so that nothing is left reading it.
     @State private var doomed: TaskItem?
 
@@ -18,11 +24,20 @@ struct TasksView: View {
         // Most recent first, by when each came up rather than when it happened to be read.
         let ordered = tasks.sorted { $0.arose > $1.arose }
         let open = ordered.filter { !$0.isDone }
+        let toReview = open.filter { $0.stage == .toReview }
+        let reviewed = open.filter { $0.stage == .reviewed }
+        let sent = open.filter { $0.stage == .sent }
         let done = ordered.filter(\.isDone)
 
         List {
-            if !open.isEmpty {
-                Section("To Do") { rows(open) }
+            if !toReview.isEmpty {
+                Section("To Review") { rows(toReview) }
+            }
+            if !reviewed.isEmpty {
+                Section("Reviewed") { rows(reviewed) }
+            }
+            if !sent.isEmpty {
+                Section("Sent") { rows(sent) }
             }
             if !done.isEmpty {
                 Section("Done") { rows(done) }
@@ -38,17 +53,32 @@ struct TasksView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            ExtractionNotice(
-                status: extraction.status,
-                unreadBytes: extraction.unreadBytes,
-                skippedPassages: extraction.skippedPassages,
-                isTranscribing: session.isTranscribing,
-                storeProblem: storeProblem
-            )
+            VStack(spacing: 0) {
+                SendingNotice(
+                    status: sending.status,
+                    connection: taskManager.connection,
+                    // Tasks that would go if nothing were in the way.
+                    waiting: reviewed.count { $0.sendProblem == nil && $0.sendStartedAt == nil },
+                    retry: sending.retry,
+                    sendNow: sending.sendNow,
+                    connect: { isShowingTaskManager = true }
+                )
+                ExtractionNotice(
+                    status: extraction.status,
+                    unreadBytes: extraction.unreadBytes,
+                    skippedPassages: extraction.skippedPassages,
+                    isTranscribing: session.isTranscribing,
+                    storeProblem: storeProblem
+                )
+            }
         }
         .navigationTitle("Tasks")
         .toolbar {
+            Button("Task Manager", systemImage: "paperplane") { isShowingTaskManager = true }
             Button("Add Task", systemImage: "plus") { isAdding = true }
+        }
+        .sheet(isPresented: $isShowingTaskManager) {
+            TaskManagerSettingsView()
         }
         .sheet(item: $editing, onDismiss: deleteDoomed) { task in
             TaskEditor(task: task) { doomed = task }
@@ -60,12 +90,19 @@ struct TasksView: View {
 
     private func rows(_ tasks: [TaskItem]) -> some View {
         ForEach(tasks) { task in
-            TaskRow(task: task) {
+            TaskRow(task: task, delivery: delivery(of: task)) {
                 editing = task
             } toggle: {
                 toggle(task)
             }
             .swipeActions(edge: .leading) {
+                if !task.isDone, task.stage == .toReview {
+                    Button("Reviewed", systemImage: "checkmark.seal") { review(task, true) }
+                        .tint(.accentColor)
+                } else if !task.isDone, task.stage == .reviewed, sending.sendingID != task.persistentModelID {
+                    Button("Not Reviewed", systemImage: "arrow.uturn.backward") { review(task, false) }
+                        .tint(.gray)
+                }
                 Button(task.isDone ? "Not Done" : "Done", systemImage: task.isDone ? "circle" : "checkmark") {
                     toggle(task)
                 }
@@ -75,12 +112,40 @@ struct TasksView: View {
         .onDelete { offsets in
             offsets.map { tasks[$0] }.forEach(context.delete)
             try? context.save()
+            sending.tasksChanged()
         }
     }
 
     private func toggle(_ task: TaskItem) {
         task.isDone.toggle()
         try? context.save()
+        sending.tasksChanged()
+    }
+
+    /// Marks a task as checked by a person, which is what lets it be sent, or takes that back.
+    private func review(_ task: TaskItem, _ isReviewed: Bool) {
+        task.reviewedAt = isReviewed ? .now : nil
+        task.sendProblem = nil
+        try? context.save()
+        sending.tasksChanged()
+    }
+
+    /// What to say about a task's way to the task manager. Nothing, until it has been reviewed.
+    private func delivery(of task: TaskItem) -> Delivery? {
+        switch task.stage {
+        case .toReview:
+            return nil
+        case .sent:
+            return .sent(to: task.sentTo)
+        case .reviewed:
+            // A task ticked off before it went is not sent, so there is nothing to say about sending it.
+            if task.isDone { return nil }
+            let name = taskManager.connection?.name
+            if sending.sendingID == task.persistentModelID { return .sending(to: name) }
+            if let problem = task.sendProblem { return .notSent(problem) }
+            if task.sendStartedAt != nil { return .inDoubt }
+            return name == nil ? .reviewed : .waiting
+        }
     }
 
     private func deleteDoomed() {
@@ -88,11 +153,55 @@ struct TasksView: View {
         self.doomed = nil
         context.delete(doomed)
         try? context.save()
+        sending.tasksChanged()
+    }
+}
+
+/// How far a reviewed task has got on its way to the task manager.
+private enum Delivery: Equatable {
+    /// Reviewed, with no task manager connected to send it to.
+    case reviewed
+    case waiting
+    case sending(to: String?)
+    /// The task manager would not take it, for the reason given.
+    case notSent(String)
+    /// It was sent and no answer came back.
+    case inDoubt
+    case sent(to: String?)
+
+    var text: String {
+        switch self {
+        case .reviewed: "Reviewed"
+        case .waiting: "Waiting to send"
+        case .sending(let name): "Sending to \(name ?? "the task manager")…"
+        case .notSent(let why): "Not sent. \(why)"
+        case .inDoubt: "May not have arrived"
+        case .sent(let name): "Sent to \(name ?? "the task manager")"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .reviewed: "checkmark.seal"
+        case .waiting: "clock"
+        case .sending: "arrow.up.circle"
+        case .notSent: "exclamationmark.triangle"
+        case .inDoubt: "questionmark.circle"
+        case .sent: "paperplane"
+        }
+    }
+
+    var isProblem: Bool {
+        switch self {
+        case .notSent, .inDoubt: true
+        default: false
+        }
     }
 }
 
 private struct TaskRow: View {
     let task: TaskItem
+    let delivery: Delivery?
     let edit: () -> Void
     let toggle: () -> Void
 
@@ -114,6 +223,20 @@ private struct TaskRow: View {
                         .foregroundStyle(task.isDone ? .secondary : .primary)
                         .multilineTextAlignment(.leading)
                     TaskFacts(task: task)
+                    if let delivery {
+                        // A problem is said with a different symbol and in words, not by colour alone.
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Image(systemName: delivery.symbol)
+                                .imageScale(.small)
+                                .accessibilityHidden(true)
+                            Text(verbatim: delivery.text)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(3)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(delivery.isProblem ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                        .accessibilityElement(children: .combine)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
@@ -184,6 +307,94 @@ nonisolated enum TaskDay {
             return day.formatted(sameYear
                 ? .dateTime.weekday(.abbreviated).day().month(.abbreviated)
                 : .dateTime.day().month(.abbreviated).year())
+        }
+    }
+}
+
+/// Says what is happening to reviewed tasks on their way to the task manager, when that is worth knowing,
+/// and offers what can be done about it.
+private struct SendingNotice: View {
+    let status: TaskSendingCoordinator.Status
+    let connection: TaskManagerConnection?
+    /// How many reviewed tasks are ready to go.
+    let waiting: Int
+    let retry: () -> Void
+    let sendNow: () -> Void
+    let connect: () -> Void
+
+    var body: some View {
+        if let notice {
+            VStack(spacing: 6) {
+                Label {
+                    // Part of this can be the task manager's own words, so it is shown as text and nothing more.
+                    Text(verbatim: notice.text)
+                } icon: {
+                    if notice.isWorking {
+                        ProgressView()
+                    } else {
+                        Image(systemName: notice.symbol)
+                    }
+                }
+                .foregroundStyle(notice.isProblem ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                if let action = notice.action {
+                    Button(action.title, action: action.perform)
+                        .accessibilityIdentifier("tasks.sending.action")
+                }
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.center)
+            .padding()
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+            .accessibilityIdentifier("tasks.sending")
+        }
+    }
+
+    private struct Notice {
+        var text: String
+        var symbol = "paperplane"
+        var isWorking = false
+        var isProblem = false
+        var action: (title: String, perform: () -> Void)?
+    }
+
+    private var notice: Notice? {
+        guard let connection else {
+            // Reviewing is worth doing without a task manager. The note only says where reviewed tasks could go.
+            guard waiting > 0 else { return nil }
+            return Notice(
+                text: "Reviewed tasks stay on this device until a task manager is connected.",
+                action: ("Connect a Task Manager", connect)
+            )
+        }
+        let name = connection.name
+        switch status {
+        case .sending:
+            return Notice(text: "Sending to \(name)…", isWorking: true)
+        case .waiting(let why):
+            return Notice(
+                text: "Couldn't reach \(name). Reviewed tasks are kept and will be tried again shortly. \(why)",
+                symbol: "arrow.clockwise", action: ("Try Now", retry)
+            )
+        case .stopped(.unauthorized):
+            return Notice(
+                text: "\(name) didn't accept the access token, so reviewed tasks are waiting. "
+                    + "Disconnect it and connect again with the right token.",
+                symbol: "key.slash", isProblem: true, action: ("Open Task Manager", connect)
+            )
+        case .stopped(.setup(let why)):
+            return Notice(
+                text: "Tasks can't be sent to \(name) yet. \(why)",
+                symbol: "exclamationmark.triangle", isProblem: true, action: ("Try Again", retry)
+            )
+        case .stopped(.locked):
+            return Notice(text: "Reviewed tasks will be sent to \(name) once this device is unlocked.", symbol: "lock")
+        case .idle:
+            guard waiting > 0, !connection.sendsWhenReviewed else { return nil }
+            return Notice(
+                text: waiting == 1 ? "1 reviewed task is ready to send." : "\(waiting) reviewed tasks are ready to send.",
+                action: ("Send to \(name)", sendNow)
+            )
         }
     }
 }
@@ -307,6 +518,8 @@ private struct ExtractionNotice: View {
         quote: "Remind me to send the report to Dana by Friday."
     ))
     tasks.container.mainContext.insert(TaskItem(title: "Book the staging environment", assignee: "Priya", isDone: true))
+    tasks.container.mainContext.insert(TaskItem(title: "Call the venue", assignee: "Me", reviewedAt: .now))
+    let taskManager = TaskManagerSettings.temporary()
     return NavigationStack {
         TasksView()
     }
@@ -315,5 +528,8 @@ private struct ExtractionNotice: View {
     .environment(TaskExtractionCoordinator(
         live: session, transcripts: store, container: tasks.container, extractor: ScriptedExtractor()
     ))
+    .environment(taskManager)
+    .environment(TaskSendingCoordinator.preview(container: tasks.container, settings: taskManager))
+    .environment(\.taskManagerConnector, ScriptedConnector())
 }
 #endif

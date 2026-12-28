@@ -6,7 +6,10 @@ struct GotItApp: App {
     @State private var transcription: TranscriptionSession
     @State private var library: TranscriptLibrary
     @State private var extraction: TaskExtractionCoordinator
+    @State private var taskManager: TaskManagerSettings
+    @State private var sending: TaskSendingCoordinator
     private let tasks: TaskStore
+    private let connector: any TaskManagerConnector
 
     init() {
         let store = GotItApp.makeStore()
@@ -21,6 +24,15 @@ struct GotItApp: App {
             container: tasks.container,
             extractor: GotItApp.makeExtractor()
         ))
+        let connector = GotItApp.makeConnector()
+        let taskManager = GotItApp.makeTaskManagerSettings()
+        self.connector = connector
+        _taskManager = State(initialValue: taskManager)
+        _sending = State(initialValue: TaskSendingCoordinator(
+            settings: taskManager,
+            container: tasks.container,
+            sender: ServerTaskSender(connector: connector)
+        ))
         GotItApp.removeRetiredFiles()
     }
 
@@ -30,11 +42,17 @@ struct GotItApp: App {
                 .environment(transcription)
                 .environment(library)
                 .environment(extraction)
+                .environment(taskManager)
+                .environment(sending)
+                .environment(\.taskManagerConnector, connector)
                 .environment(\.taskStoreProblem, tasks.problem)
                 .task {
-                    // Unit tests run inside the app. They bring their own coordinators, and this one
-                    // reading the device's real transcripts alongside would get in their way.
-                    if !GotItApp.isHostingUnitTests { extraction.start() }
+                    // Unit tests run inside the app. They bring their own coordinators, and these
+                    // reading the device's real transcripts and tasks alongside would get in their way.
+                    if !GotItApp.isHostingUnitTests {
+                        extraction.start()
+                        sending.start()
+                    }
                 }
         }
         .modelContainer(tasks.container)
@@ -92,6 +110,22 @@ struct GotItApp: App {
         }
         #endif
         return FoundationModelExtractor()
+    }
+
+    /// Scripted runs reach a stand-in for the task manager's server, never the network.
+    private static func makeConnector() -> any TaskManagerConnector {
+        #if DEBUG
+        if isScripted || isProbingBackground { return ScriptedConnector() }
+        #endif
+        return MCPConnector()
+    }
+
+    /// Scripted runs start with no task manager connected, and keep nothing in the keychain.
+    private static func makeTaskManagerSettings() -> TaskManagerSettings {
+        #if DEBUG
+        if isScripted || isProbingBackground { return .temporary() }
+        #endif
+        return TaskManagerSettings()
     }
 
     /// Removes what earlier builds left behind: a 1.1 GB third-party speech model
