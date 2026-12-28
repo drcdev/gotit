@@ -2,7 +2,8 @@
 
 27 December 2026. Scope: finding tasks in the transcript with Apple's on-device
 language model while live transcription keeps running, on iPhone and iPad with
-iOS 27.3+. Pushing tasks to another system is out of scope for now.
+iOS 27.3+. Sending tasks on to a task manager is separate, and is described in
+[task-manager-mcp.md](task-manager-mcp.md).
 
 ## Summary
 

@@ -135,6 +135,172 @@ final class GotItUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["No tasks yet"].exists)
     }
 
+    @MainActor
+    func testAReviewedTaskIsSentToTheTaskManagerAndAnUnreviewedOneIsNot() {
+        let app = XCUIApplication()
+        // A stand-in answers as Mindwtr's server does. Nothing touches the network or the keychain.
+        app.launchArguments = ["-scriptedTranscription"]
+        app.launch()
+
+        // Connect Mindwtr.
+        openTab("Tasks", in: app)
+        app.buttons["Task Manager"].tap()
+        let address = app.textFields["taskManager.address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        address.typeText("https://tasks.example.com/mcp")
+        let token = app.secureTextFields["taskManager.token"]
+        token.tap()
+        token.typeText("a-token-of-at-least-16-characters")
+        app.buttons["taskManager.connect"].tap()
+        let connected = app.staticTexts.matching(identifier: "taskManager.connected")
+        XCTAssertTrue(connected.matching(NSPredicate(format: "label CONTAINS %@", "Mindwtr")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(connected.matching(NSPredicate(format: "label CONTAINS %@", "tasks.example.com")).firstMatch.exists)
+        // The token is never shown again once it has been taken.
+        XCTAssertFalse(app.secureTextFields["taskManager.token"].exists)
+        keep(app, "Task manager connected")
+        app.buttons["Done"].tap()
+
+        // Two tasks: one heard, one typed in.
+        openTab("Transcribe", in: app)
+        let toggle = app.buttons["transcription.toggle"]
+        toggle.tap()
+        let spoken = NSPredicate(format: "label CONTAINS %@", "send the report to Dana by Friday.")
+        XCTAssertTrue(app.descendants(matching: .any).matching(spoken).firstMatch.waitForExistence(timeout: 20))
+        toggle.tap()
+        openTab("Tasks", in: app)
+        app.buttons["Add Task"].tap()
+        let title = app.descendants(matching: .any)["task.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        title.typeText("Water the plants")
+        app.buttons["Add"].tap()
+
+        // Neither has been reviewed, so neither has gone anywhere.
+        let heard = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Send the report to Dana")).firstMatch
+        let typed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Water the plants")).firstMatch
+        XCTAssertTrue(heard.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["To Review"].exists)
+        XCTAssertFalse(heard.label.contains("Sent to"))
+
+        // Review the one that was heard. It is sent, and says so. The other stays where it is.
+        heard.tap()
+        let reviewed = app.switches["task.reviewed"]
+        XCTAssertTrue(reviewed.waitForExistence(timeout: 10))
+        turnOn(reviewed)
+        keep(app, "Reviewing a task")
+        app.buttons["Save"].tap()
+        let sent = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Sent to Mindwtr")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 10))
+        XCTAssertTrue(sent.label.hasPrefix("Send the report to Dana"))
+        XCTAssertTrue(app.staticTexts["Sent"].exists)
+        XCTAssertTrue(app.staticTexts["To Review"].exists)
+        XCTAssertFalse(typed.label.contains("Sent to"))
+        keep(app, "One task sent, one still to review")
+
+        // A sent task says where it went and can no longer be un-reviewed.
+        sent.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["task.sent"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.switches["task.reviewed"].exists)
+        app.buttons["Cancel"].tap()
+
+        // Disconnecting forgets the server. What was sent stays sent.
+        app.buttons["Task Manager"].tap()
+        app.buttons["Disconnect"].tap()
+        app.buttons.matching(identifier: "Disconnect").allElementsBoundByIndex.last?.tap()
+        XCTAssertTrue(app.textFields["taskManager.address"].waitForExistence(timeout: 10))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(sent.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testATaskManagerIsOnlyReachedOverAnEncryptedConnectionWithATokenItAccepts() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-scriptedTranscription"]
+        app.launch()
+
+        openTab("Tasks", in: app)
+        app.buttons["Task Manager"].tap()
+        let address = app.textFields["taskManager.address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        address.typeText("http://tasks.example.com/mcp")
+        let token = app.secureTextFields["taskManager.token"]
+        token.tap()
+        token.typeText("wrong-token")
+        app.buttons["taskManager.connect"].tap()
+        let problem = app.staticTexts["taskManager.problem"]
+        XCTAssertTrue(problem.waitForExistence(timeout: 10))
+        XCTAssertTrue(problem.label.contains("https://"))
+
+        // Encrypted now, and the stand-in turns this token away.
+        address.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        address.typeText("https://tasks.example.com/mcp")
+        app.buttons["taskManager.connect"].tap()
+        let refused = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "didn't accept that access token")).firstMatch
+        XCTAssertTrue(refused.waitForExistence(timeout: 10))
+        keep(app, "Token refused")
+        XCTAssertFalse(app.staticTexts.matching(identifier: "taskManager.connected").firstMatch.exists)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Task Manager"].waitForNonExistence(timeout: 10))
+
+        // With nothing connected, a task can still be reviewed. It stays on the device, and the list says so.
+        let title = app.descendants(matching: .any)["task.title"]
+        var taps = 0
+        // A tap made while the sheet before is still sliding away lands on that sheet's backdrop.
+        while !title.exists, taps < 3 {
+            app.buttons["Add Task"].tap()
+            taps += 1
+            _ = title.waitForExistence(timeout: 4)
+        }
+        XCTAssertTrue(title.exists, "The new task sheet never opened after \(taps) taps")
+        focus(title)
+        title.typeText("Water the plants")
+        turnOn(app.switches["task.reviewed"])
+        app.buttons["Add"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Water the plants")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("Reviewed"))
+        XCTAssertFalse(row.label.contains("Sent to"))
+        XCTAssertTrue(app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "stay on this device until a task manager is connected")
+        ).firstMatch.exists)
+        keep(app, "Reviewed with nothing connected")
+    }
+
+    /// Taps a field until it is the one being typed into. A tap made while the keyboard of the sheet
+    /// before is still on its way out can land without the field taking it.
+    @MainActor
+    private func focus(_ field: XCUIElement) {
+        let isFocused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            field.tap()
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: isFocused, object: field)], timeout: 2) == .completed {
+                return
+            }
+        }
+        XCTFail("The field never took the keyboard")
+    }
+
+    /// A switch in a form only answers a tap on the switch itself, which is at the trailing end of its row.
+    @MainActor
+    private func turnOn(_ toggle: XCUIElement) {
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        if toggle.value as? String == "1" { return }
+        let inner = toggle.switches.firstMatch
+        if inner.exists { inner.tap() } else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        XCTAssertEqual(toggle.value as? String, "1")
+    }
+
+    /// Keeps a picture of the screen with the test's results, for looking at afterwards.
+    @MainActor
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
     /// The tabs run along the bottom on iPhone. On iPad they float at the top, where XCTest does not call them a tab bar.
     @MainActor
     private func openTab(_ name: String, in app: XCUIApplication) {

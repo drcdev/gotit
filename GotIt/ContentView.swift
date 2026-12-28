@@ -9,6 +9,7 @@ struct ContentView: View {
     }
 
     @Environment(TaskExtractionCoordinator.self) private var extraction
+    @Environment(TaskSendingCoordinator.self) private var sending
     @Environment(\.scenePhase) private var scenePhase
     @Query(filter: #Predicate<TaskItem> { !$0.isDone }) private var openTasks: [TaskItem]
     /// When the task list was last looked at, so that the tab can count what has been found since.
@@ -39,7 +40,10 @@ struct ContentView: View {
         .onChange(of: screen) { markTasksSeen() }
         .onChange(of: openTasks.count) { markTasksSeen() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { extraction.appBecameActive() }
+            if phase == .active {
+                extraction.appBecameActive()
+                sending.appBecameActive()
+            }
         }
     }
 
@@ -60,6 +64,7 @@ struct ContentView: View {
     let store = TranscriptStore.temporary()
     let session = TranscriptionSession.scripted(store: store)
     let tasks = TaskStore.open(inMemoryOnly: true)
+    let taskManager = TaskManagerSettings.temporary()
     ContentView()
         .modelContainer(tasks.container)
         .environment(session)
@@ -67,5 +72,8 @@ struct ContentView: View {
         .environment(TaskExtractionCoordinator(
             live: session, transcripts: store, container: tasks.container, extractor: ScriptedExtractor()
         ))
+        .environment(taskManager)
+        .environment(TaskSendingCoordinator.preview(container: tasks.container, settings: taskManager))
+        .environment(\.taskManagerConnector, ScriptedConnector())
 }
 #endif
